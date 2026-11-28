@@ -151,6 +151,12 @@
               <property name="value"><number>60</number></property>
              </widget>
             </item>
+            <item row="3" column="1">
+             <widget class="QCheckBox" name="checkBox_fps_limit_30">
+              <property name="toolTip"><string>Emiriley: shows each frame for at least two vblanks, like a game that runs at 30 FPS on the console. Steadier frame pacing, fewer visible stutters.</string></property>
+              <property name="text"><string>Lock at 30 FPS</string></property>
+             </widget>
+            </item>
             <item row="4" column="0">
              <widget class="QLabel" name="label_gpu">
               <property name="text"><string>GPU:</string></property>
@@ -181,8 +187,8 @@
             </item>
             <item row="8" column="1">
              <widget class="QCheckBox" name="checkBox_tessellation">
-              <property name="toolTip"><string>Draw tessellated geometry. Disabled by default; unsupported tessellation may cause crashes.</string></property>
-              <property name="text"><string>Enable tessellation support (experimental)</string></property>
+              <property name="toolTip"><string>Draw tessellated geometry. Unsupported tessellation may cause crashes.</string></property>
+              <property name="text"><string>Enable tessellation support</string></property>
              </widget>
             </item>
             <item row="9" column="1">
@@ -204,9 +210,57 @@
              </widget>
             </item>
             <item row="12" column="1">
+             <widget class="QCheckBox" name="checkBox_background_pipelines">
+              <property name="toolTip"><string>Emiriley: new pipelines compile on other threads and the draws that need them are skipped until they are ready, so the game does not stop to wait for the driver. Something can show up a moment late the first time it is drawn.</string></property>
+              <property name="text"><string>Background pipeline compilation</string></property>
+             </widget>
+            </item>
+            <item row="13" column="1">
+             <widget class="QCheckBox" name="checkBox_native_rt">
+              <property name="toolTip"><string>Use native RT on the GPU (needs Vulkan ray queries). Turn it off if a game looks wrong.</string></property>
+              <property name="text"><string>Native ray tracing (experimental)</string></property>
+             </widget>
+            </item>
+            <item row="14" column="1">
              <widget class="QCheckBox" name="checkBox_relaxed_shader_float">
               <property name="toolTip"><string>Use the host GPU's native float operations in shaders. Faster, but can be inaccurate.</string></property>
               <property name="text"><string>Relaxed shader float math</string></property>
+             </widget>
+            </item>
+            <item row="15" column="1">
+             <widget class="QCheckBox" name="checkBox_keep_textures">
+              <property name="toolTip"><string>Emiriley: keeps unused textures in GPU memory longer on GPUs with much memory (from 65% of the budget and after ~4 s, instead of 7.5 GB and 16 frames). Fewer evictions and re-uploads, more GPU memory used.</string></property>
+              <property name="text"><string>Keep textures in GPU memory (Emiriley)</string></property>
+             </widget>
+            </item>
+            <item row="16" column="1">
+             <widget class="QCheckBox" name="checkBox_lazy_direct_memory">
+              <property name="toolTip"><string>Emiriley (experimental): commit the PS5's direct memory when the game uses it instead of all 12+ GB at start. Lowers the PC's commit memory use, which ended games on PCs with a small paging file.</string></property>
+              <property name="text"><string>Reserve PS5 memory on demand (Emiriley, experimental)</string></property>
+             </widget>
+            </item>
+            <item row="17" column="1">
+             <widget class="QCheckBox" name="checkBox_relaxed_target_barriers">
+              <property name="toolTip"><string>Emiriley (experimental): render targets that draws also sample stop flipping their access at every draw, which ended and restarted rendering ~1,700 times a frame in Silent Hill. Faster in busy views; may show artifacts where a draw reads what the previous draw just drew.</string></property>
+              <property name="text"><string>Fewer render target barriers (Emiriley, experimental)</string></property>
+             </widget>
+            </item>
+            <item row="18" column="1">
+             <widget class="QCheckBox" name="checkBox_batch_submits">
+              <property name="toolTip"><string>Emiriley (experimental): finished command lists wait for the next queued one and go to the GPU together. Silent Hill submitted ~64 times a frame and the GPU idled ~8.5 ms a frame between submits. May add a little latency.</string></property>
+              <property name="text"><string>Batch GPU submits (Emiriley, experimental)</string></property>
+             </widget>
+            </item>
+            <item row="19" column="1">
+             <widget class="QCheckBox" name="checkBox_fast_mip_stats">
+              <property name="toolTip"><string>Emiriley: the emulated GET_LOD_STATS mip statistics add to a count only while it is zero (the game only tests it for zero), instead of one atomic per pixel on the same word. Same results for the game; Silent Hill's menu effect cost 14 ms a frame.</string></property>
+              <property name="text"><string>Faster mip statistics (Emiriley)</string></property>
+             </widget>
+            </item>
+            <item row="20" column="1">
+             <widget class="QCheckBox" name="checkBox_skip_mip_stats">
+              <property name="toolTip"><string>Emiriley (experimental): pixel shaders do not record GET_LOD_STATS at all (no atomics, early depth tests back). Fastest; the game's texture streaming may then pick wrong mip levels.</string></property>
+              <property name="text"><string>Skip mip statistics (Emiriley, experimental)</string></property>
              </widget>
             </item>
            </layout>
@@ -532,7 +586,7 @@
           </item>
           <item row="3" column="1">
            <widget class="QComboBox" name="comboBox_printf_direction">
-            <property name="toolTip"><string>Print logs to file or console window. If enabled may decrease emulator performance</string></property>
+            <property name="toolTip"><string>Print logs to file or console window. If enabled may decrease emulator performance. Emiriley also keeps the warnings, errors and crash report of the last 20 sessions in _Logs next to the emulator, whatever this setting</string></property>
            </widget>
           </item>
           <item row="3" column="2">
@@ -561,6 +615,12 @@
            <widget class="MandatoryLineEdit" name="lineEdit_cmd_dump_folder">
             <property name="toolTip"><string>Specify directory to dump command buffers</string></property>
             <property name="clearButtonEnabled"><bool>true</bool></property>
+           </widget>
+          </item>
+          <item row="5" column="0" colspan="2">
+           <widget class="QCheckBox" name="checkBox_record_pipeline_catalog">
+            <property name="toolTip"><string>Emiriley: adds the shaders and pipelines this session compiles to the game's pipeline catalog in _PipelineCache; later sessions compile them while the game loads.</string></property>
+            <property name="text"><string>Record the pipeline catalog</string></property>
            </widget>
           </item>
          </layout>

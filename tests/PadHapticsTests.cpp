@@ -14,6 +14,8 @@
 #include <thread>
 #include <vector>
 
+#include "common/emulatorConfig.h"
+
 namespace {
 void Check(bool condition, const char* text) {
 	if (!condition) {
@@ -350,6 +352,10 @@ using Port        = std::unique_ptr<Haptics::Stream, decltype(&Haptics::Close)>;
 constexpr std::array<int, 2>   unity {32768, 32768};
 constexpr std::array<float, 4> pcm {0.5f, 0.5f, 0.5f, 0.5f};
 
+void LoadDefaultConfig() {
+	Config::Load(Config::ConfigOptions {});
+}
+
 struct Fixture {
 	Fixture() {
 		devices        = {{10, "Speakers (DualSense Wireless Controller)", 4}};
@@ -373,6 +379,7 @@ struct Fixture {
 		opens = rumble_calls = 0;
 		fail_open = fail_resume = false;
 		actual_channels         = 4;
+		LoadDefaultConfig();
 	}
 	~Fixture() {
 		Haptics::Shutdown();
@@ -458,45 +465,16 @@ void TestDiscoveryAndHotplug() {
 	Check(streams.empty(), "disconnected endpoint retained its stream");
 }
 
-void TestRumbleFallbackGains() {
+void TestNoRumbleFromHapticAudio() {
+	// A pad that is not a DualSense must not rumble from haptic audio: only scePadSetVibration
+	// moves its motors.
 	Fixture f;
 	auto    port = Open();
-	const auto queue = [&](std::array<float, 2> gains) {
-		Check(Haptics::Queue(port.get(), 2, pcm.data(), 2, 2, true, unity.data(), 1.0f,
-		                     gains.data()) == 2 * 1000000 / 48000,
-		      "rumble fallback playback time is wrong");
-	};
-	queue({0.0f, 0.25f});
-	Check(pad_rumble[2].large == 0 && pad_rumble[2].small == 16383,
-	      "rumble fallback ignored per-channel gains");
-	queue({0.5f, 0.0f});
-	Check(pad_rumble[2].large == 32767 && pad_rumble[2].small == 0,
-	      "rumble fallback swapped per-channel gains");
-	queue({0.0f, 0.0f});
-	Check(pad_rumble[2].large == 0 && pad_rumble[2].small == 0,
-	      "muted fallback channels still rumbled");
-	Check(streams.empty() && hid_opens == 0, "rumble fallback opened an audio device");
-}
-
-void TestRumbleFallbackSwitch() {
-	for (bool bluetooth: {false, true}) {
-		Fixture f;
-		wireless = hid_available = bluetooth;
-		auto port = Open();
-		Queue(port, pcm.data());
-		Check(bluetooth ? Haptics::UsesBluetooth(port.get()) : streams.size() == 1,
-		      "DualSense transport did not open before fallback");
-		Haptics::Queue(port.get(), 2, pcm.data(), 2, 2, true, unity.data());
-		Check(streams.empty() && !Haptics::UsesBluetooth(port.get()) &&
-		          (!bluetooth || hid_closes == 1),
-		      "switching to rumble retained the DualSense transport");
-		Check(pad_rumble[2].large == 65535 && pad_rumble[2].small == 65535,
-		      "switching from DualSense did not start rumble fallback");
-		Queue(port, pcm.data());
-		Check(bluetooth ? Haptics::UsesBluetooth(port.get()) && hid_opens == 2
-		                : streams.size() == 1 && opens == 2,
-		      "switching back delayed reopening the DualSense transport");
-	}
+	Check(Haptics::Queue(port.get(), 2, pcm.data(), 2, 2, true, unity.data()) == 0,
+	      "haptic audio was played for a pad that is not a DualSense");
+	Check(pad_rumble[2].large == 0 && pad_rumble[2].small == 0 && rumble_calls == 0,
+	      "haptic audio rumbled a pad that is not a DualSense");
+	Check(streams.empty() && hid_opens == 0, "haptic audio opened an audio device");
 }
 
 void TestSpeaker() {
@@ -1312,6 +1290,7 @@ void TestAudioDefaultResumeFailure() {
 
 int main() {
 	SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+	Config::Initialize();
 	TestAudioSpeakerFallback();
 	TestAudioSpeakerRouting();
 	TestAudioFallbackGain();
@@ -1320,8 +1299,7 @@ int main() {
 	TestAudioDefaultResumeFailure();
 	TestFormatsAndVolume();
 	TestDiscoveryAndHotplug();
-	TestRumbleFallbackGains();
-	TestRumbleFallbackSwitch();
+	TestNoRumbleFromHapticAudio();
 	TestSpeaker();
 	TestSpeakerUnplug();
 	TestSpeakerSwitchAndFailures();
@@ -1350,5 +1328,6 @@ int main() {
 	TestScaledRumbleDuration();
 	TestSwitchStopsOldRumble();
 	TestCloseRestoresRumble();
+	Config::Shutdown();
 	std::printf("PadHapticsTests: all cases passed\n");
 }

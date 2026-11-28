@@ -1,5 +1,6 @@
 #include "graphics/host_gpu/renderer/image/image.h"
 
+#include "common/emulatorConfig.h"
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/profiler.h"
@@ -124,6 +125,14 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
                                    vk::AccessFlags2                     destination_access,
                                    vk::PipelineStageFlags2              destination_stage,
                                    std::optional<ImageSubresourceRange> range) {
+	constexpr vk::AccessFlags2 WriteAccess =
+	    vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eShaderStorageWrite |
+	    vk::AccessFlagBits2::eColorAttachmentWrite |
+	    vk::AccessFlagBits2::eDepthStencilAttachmentWrite | vk::AccessFlagBits2::eTransferWrite |
+	    vk::AccessFlagBits2::eHostWrite | vk::AccessFlagBits2::eMemoryWrite;
+	if (destination_access & WriteAccess) {
+		write_count++;
+	}
 	auto& state              = backing.state;
 	auto& subresource_states = backing.subresource_states;
 	if (range && info.IsVolume()) {
@@ -135,6 +144,22 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 	    range && (range->base_level != 0 || range->level_count != info.resources.levels ||
 	              range->base_layer != 0 || range->layer_count != info.resources.layers);
 	const bool has_subresource_states = !subresource_states.empty();
+
+	// Emiriley (--relaxed-target-barriers, experimental): a render target that its draws also
+	// sample flips between "attachment" and "attachment + shader read" access at every draw
+	// (AcquireRenderTargets() and CommitBindings()), each flip a barrier that ends rendering:
+	// ~3,200 barriers and ~1,700 rendering restarts a frame in Silent Hill: The Short Message's
+	// busiest view (10.7 ms of the GPU). While it stays a target in the same layout, an access
+	// that the current one already covers records nothing and keeps the wider access. What a
+	// draw samples of the previous draw's writes is then not ordered by a barrier.
+	const auto covered = [&](vk::ImageLayout layout, vk::AccessFlags2 access) {
+		constexpr auto unordered_writes = vk::AccessFlagBits2::eTransferWrite |
+		                                  vk::AccessFlagBits2::eShaderWrite |
+		                                  vk::AccessFlagBits2::eMemoryWrite;
+		return m_relaxed_target_barriers && binding.is_target && layout == destination_layout &&
+		       (access & destination_access) == destination_access &&
+		       !static_cast<bool>(access & unordered_writes);
+	};
 
 	Barriers barriers;
 	if (partial || has_subresource_states) {
@@ -157,6 +182,9 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 				                              vk::AccessFlagBits2::eMemoryWrite;
 				const bool     repeated_write =
 				    static_cast<bool>(subresource_state.access_mask & write_access);
+				if (covered(subresource_state.layout, subresource_state.access_mask)) {
+					continue;
+				}
 				if (subresource_state.layout != destination_layout ||
 				    subresource_state.access_mask != destination_access || repeated_write) {
 					vk::ImageMemoryBarrier2 barrier {};
@@ -192,6 +220,9 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 		    !repeated_write) {
 			return {};
 		}
+		if (covered(state.layout, state.access_mask)) {
+			return {};
+		}
 
 		vk::ImageMemoryBarrier2 barrier {};
 		barrier.srcStageMask                    = state.pl_stage;
@@ -217,13 +248,20 @@ Image::Barriers Image::GetBarriers(vk::ImageLayout                      destinat
 		           barrier.srcAccessMask == vk::AccessFlagBits2::eShaderRead;
 	    })) {
 		HeapChanged();
+	} else if (state.layout != destination_layout || state.access_mask != destination_access ||
+	           std::ranges::any_of(barriers, [](const vk::ImageMemoryBarrier2& barrier) {
+		           return barrier.oldLayout != barrier.newLayout ||
+		                  barrier.srcAccessMask != barrier.dstAccessMask;
+	           })) {
+		// A layout or access change (repeated writes keep both).
+		StateChanged();
 	}
 	state = {destination_stage, destination_access, destination_layout};
 	return barriers;
 }
 
 void Image::Transit(vk::ImageLayout destination_layout, vk::AccessFlags2 destination_access,
-                    std::optional<ImageSubresourceRange> range, vk::CommandBuffer command_buffer) {
+                    std::optional<ImageSubresourceRange> range, CommandRecorder command_buffer) {
 	const auto transfer_access =
 	    vk::AccessFlagBits2::eTransferRead | vk::AccessFlagBits2::eTransferWrite;
 	vk::PipelineStageFlags2 destination_stage {};
@@ -282,8 +320,6 @@ void Image::Upload(std::span<const vk::BufferImageCopy> copies, vk::Buffer buffe
 	dependency.imageMemoryBarrierCount = 0;
 	dependency.pImageMemoryBarriers    = nullptr;
 	command.pipelineBarrier2(dependency);
-	Transit(vk::ImageLayout::eGeneral,
-	        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, {}, command);
 }
 
 void Image::Download(std::span<const vk::BufferImageCopy> copies, vk::Buffer buffer,
@@ -396,8 +432,6 @@ void Image::CopyImage(Image& source) {
 	Transit(vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite, {}, command);
 	command.copyImage(source.backing.image, vk::ImageLayout::eTransferSrcOptimal, backing.image,
 	                  vk::ImageLayout::eTransferDstOptimal, levels, copies.data());
-	Transit(vk::ImageLayout::eGeneral,
-	        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, {}, command);
 }
 
 void Image::Resolve(Image& source, const ImageSubresourceRange& source_range,
@@ -563,8 +597,6 @@ void Image::CopyImageWithBuffer(Image& source, Buffer& buffer, TileManager& tile
 			}
 		}
 	}
-	Transit(vk::ImageLayout::eGeneral,
-	        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, {}, command);
 }
 
 void Image::CopyMip(Image& source, uint32_t mip, uint32_t layer) {
@@ -596,8 +628,6 @@ void Image::CopyMip(Image& source, uint32_t mip, uint32_t layer) {
 	               command);
 	command.copyImage(source.backing.image, vk::ImageLayout::eTransferSrcOptimal, backing.image,
 	                  vk::ImageLayout::eTransferDstOptimal, copy_count, copies.data());
-	Transit(vk::ImageLayout::eGeneral,
-	        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eTransferRead, {}, command);
 }
 
 namespace ImageOps {
@@ -689,7 +719,8 @@ Prospero::BufferFormat RenderTargetTransferFormat(uint32_t bytes_per_element) {
 Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageInfo& image_info)
     : info(image_info),
       stencil_subresources {0, image_info.resources.levels, 0, image_info.resources.layers},
-      m_graphics(graphics), m_scheduler(scheduler) {
+      m_graphics(graphics), m_scheduler(scheduler),
+      m_relaxed_target_barriers(Config::RelaxedTargetBarriersEnabled()) {
 	KYTY_PROFILER_FUNCTION();
 	ImageOps::Validate(info);
 	m_cpu_dirty =
@@ -736,7 +767,7 @@ Image::Image(GraphicContext& graphics, CommandScheduler& scheduler, const ImageI
 }
 
 uint64_t Image::HashGuestEdges() const {
-	std::array<uint8_t, TRACKER_PAGE_SIZE * 2> bytes {};
+	std::array<uint8_t, TRACKER_PAGE_SIZE * 2> bytes;
 	const auto                                 range = info.data;
 	const uint64_t head_end =
 	    std::min(range.End(), Common::AlignUp(range.address, TRACKER_PAGE_SIZE));

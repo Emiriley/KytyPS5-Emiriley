@@ -6,6 +6,7 @@
 #include "configurationListWidget.h"
 #include "controllerPreview.h"
 #include "gameContent.h"
+#include "gameProfiles.h"
 #include "titleSound.h"
 #include "updateChecker.h"
 
@@ -22,6 +23,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
 #include <QSettings>
@@ -31,6 +33,7 @@
 #include <QtCore>
 
 #include <cstdint>
+#include <memory>
 
 #include "ui_main_dialog.h"
 
@@ -57,6 +60,9 @@ constexpr char SETTINGS_MAIN_LAST_GEOMETRY[] = "geometry";
 constexpr char SETTINGS_CHECK_UPDATES[]      = "check_updates_on_startup";
 constexpr char SETTINGS_CLOSE_TERMINAL[]     = "close_terminal";
 constexpr char SETTINGS_THEME[]              = "theme";
+constexpr char SETTINGS_GAME_PROFILES[]      = "game_profiles";
+constexpr char SETTINGS_DIAGNOSTICS[]        = "emiriley_diagnostics";
+constexpr char SETTINGS_SH_RECOMMENDED[]     = "silent_hill_recommended_dont_ask";
 
 class MainDialogPrivate: public QObject {
 	Q_OBJECT
@@ -83,6 +89,9 @@ private:
 	static bool       g_check_updates_on_startup;
 	static bool       g_close_terminal;
 	static int        g_theme;
+	static bool       g_game_profiles;
+	static bool       g_diagnostics;
+	static bool       g_sh_dont_ask;
 
 	static void ApplyTheme(int theme) {
 		auto scheme = Qt::ColorScheme::Unknown;
@@ -100,6 +109,7 @@ private:
 	ControllerPreview m_controller_preview;
 	TitleSound      m_title_sound;
 	QString         m_interpreter;
+	QString         m_emulator_version;
 
 	int m_running_games = 0;
 };
@@ -108,6 +118,9 @@ QByteArray MainDialogPrivate::g_last_geometry;
 bool       MainDialogPrivate::g_check_updates_on_startup = true;
 bool       MainDialogPrivate::g_close_terminal           = false;
 int        MainDialogPrivate::g_theme                    = 0;
+bool       MainDialogPrivate::g_game_profiles            = true;
+bool       MainDialogPrivate::g_diagnostics              = false;
+bool       MainDialogPrivate::g_sh_dont_ask              = false;
 
 MainDialog::MainDialog(QWidget* parent): QDialog(parent), m_p(new MainDialogPrivate(this)) {
 	m_p->Setup(this);
@@ -127,6 +140,9 @@ void MainDialogPrivate::Setup(MainDialog* main_dialog) {
 	m_ui->check_updates_on_startup->setChecked(g_check_updates_on_startup);
 	m_ui->close_terminal->setChecked(g_close_terminal);
 	m_ui->theme_combo->setCurrentIndex(g_theme);
+	m_ui->game_profiles->setChecked(g_game_profiles);
+	m_ui->game_profiles->setToolTip(GameProfiles::Tooltip());
+	m_ui->emiriley_diagnostics->setChecked(g_diagnostics);
 	ApplyTheme(g_theme);
 	m_ui->check_updates_link->setVisible(UpdateChecker::IsSupported());
 	m_ui->check_updates_on_startup->setVisible(UpdateChecker::IsSupported());
@@ -163,6 +179,14 @@ void MainDialogPrivate::Setup(MainDialog* main_dialog) {
 	});
 	connect(m_ui->close_terminal, &QCheckBox::toggled, this, [this](bool checked) {
 		g_close_terminal = checked;
+		m_ui->widget->WriteSettings();
+	});
+	connect(m_ui->emiriley_diagnostics, &QCheckBox::toggled, this, [this](bool checked) {
+		g_diagnostics = checked;
+		m_ui->widget->WriteSettings();
+	});
+	connect(m_ui->game_profiles, &QCheckBox::toggled, this, [this](bool checked) {
+		g_game_profiles = checked;
 		m_ui->widget->WriteSettings();
 	});
 	connect(m_ui->theme_combo, &QComboBox::currentIndexChanged, this, [this](int index) {
@@ -207,6 +231,7 @@ void MainDialogPrivate::FindInterpreter() {
 		auto lines  = output.split(QRegularExpression("[\r\n]"), Qt::SkipEmptyParts);
 
 		if (lines.count() >= 2) {
+			m_emulator_version = lines.at(0).startsWith("exe_name") ? lines.at(1) : lines.at(0);
 			m_ui->label_Version->setText(
 			    tr("Version: ") + (lines.at(0).startsWith("exe_name") ? lines.at(1) : lines.at(0)));
 		} else {
@@ -239,7 +264,39 @@ static void AddFlag(QStringList& args, bool enabled, const char* name) {
 	}
 }
 
-static QStringList CreateEmulatorArgs(const Configuration& info) {
+// The sessions whose log the launcher keeps in _Logs (see SessionLogPath()).
+constexpr qsizetype SESSION_LOGS_KEPT = 20;
+
+// Where the emulator keeps the warnings, errors and fatal report of a session (--error-log), so
+// that a game that closes or crashes leaves a log: <emulator folder>/_Logs/<title>_<date>.log. The
+// oldest logs past the newest SESSION_LOGS_KEPT - 1 are deleted first. Empty when the folder cannot
+// be created.
+static QString SessionLogPath(const QString& emulator_folder, const Configuration& info) {
+	QDir folder(emulator_folder);
+	if (!folder.mkpath(QStringLiteral("_Logs")) || !folder.cd(QStringLiteral("_Logs"))) {
+		return {};
+	}
+	// Newest first.
+	const auto logs = folder.entryInfoList({QStringLiteral("*.log")}, QDir::Files, QDir::Time);
+	for (qsizetype i = SESSION_LOGS_KEPT - 1; i < logs.size(); i++) {
+		QFile::remove(logs.at(i).absoluteFilePath());
+	}
+	auto title = !info.title_id.isEmpty() ? info.title_id : QFileInfo(info.basedir).fileName();
+	title.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_.-]")), QStringLiteral("_"));
+	if (title.isEmpty()) {
+		title = QStringLiteral("game");
+	}
+	const auto name =
+	    title + '_' + QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
+	auto path = folder.absoluteFilePath(name + QStringLiteral(".log"));
+	for (int copy = 2; QFileInfo::exists(path); copy++) {
+		path = folder.absoluteFilePath(name + '_' + QString::number(copy) + QStringLiteral(".log"));
+	}
+	return path;
+}
+
+// `session_log`, when not empty, is the session log of the emulator (see SessionLogPath()).
+static QStringList CreateEmulatorArgs(const Configuration& info, const QString& session_log = {}) {
 	QStringList args;
 	auto        r = Configuration::NormalizeResolution(info.screen_resolution).split('x');
 
@@ -283,7 +340,20 @@ static QStringList CreateEmulatorArgs(const Configuration& info) {
 	AddFlag(args, info.occlusion_queries_enabled, "--occlusion-queries");
 	AddFlag(args, info.relaxed_shader_float, "--relaxed-shader-float");
 	AddFlag(args, info.shader_cache_enabled, "--shader-cache");
+	AddFlag(args, info.native_rt, "--native-rt");
+	AddFlag(args, info.background_pipelines, "--background-pipelines");
+	AddFlag(args, info.pipeline_catalog_record, "--record-pipeline-catalog");
 	args << "--vblank-frequency" << QString::number(info.vblank_frequency);
+	AddFlag(args, info.emiriley_diagnostics, "--emiriley-diagnostics");
+	AddFlag(args, info.keep_textures, "--keep-textures");
+	AddFlag(args, info.lazy_direct_memory, "--lazy-direct-memory");
+	AddFlag(args, info.relaxed_target_barriers, "--relaxed-target-barriers");
+	AddFlag(args, info.batch_submits, "--batch-submits");
+	AddFlag(args, info.fast_mip_stats, "--fast-mip-stats");
+	AddFlag(args, info.skip_mip_stats, "--skip-mip-stats");
+	if (info.fps_limit > 0) {
+		args << "--fps-limit" << QString::number(info.fps_limit);
+	}
 	args << "--console-language" << QString::number(info.console_language);
 	AddFlag(args, info.vulkan_validation_enabled, "--vulkan-validation");
 	AddFlag(args, info.shader_validation_enabled, "--shader-validation");
@@ -293,6 +363,9 @@ static QStringList CreateEmulatorArgs(const Configuration& info) {
 	args << "--command-buffer-dump-folder" << info.command_buffer_dump_folder;
 	args << "--printf-direction" << EnumToText(info.printf_direction);
 	args << "--printf-output-file" << info.printf_output_file;
+	if (!session_log.isEmpty()) {
+		args << "--error-log" << session_log;
+	}
 	AddFlag(args, info.profiler_enabled, "--profile");
 	AddFlag(args, info.pro_enabled, "--trinity");
 	if (info.pro_enabled) {
@@ -422,7 +495,9 @@ static QString CmdCommand(const QString& interpreter, const QStringList& args,
 void MainDialog::RunInterpreter(QProcess* process, const Configuration& info, bool close_terminal) {
 	const auto& interpreter = m_p->GetInterpreter();
 
-	auto args = CreateEmulatorArgs(info);
+	// Every session leaves its warnings and errors in a file of its own.
+	const auto session_log = SessionLogPath(QFileInfo(interpreter).absolutePath(), info);
+	auto       args        = CreateEmulatorArgs(info, session_log);
 	if (args.isEmpty()) {
 		QMessageBox::critical(this, tr("Error"), tr("Invalid emulator configuration"));
 		QApplication::quit();
@@ -495,6 +570,9 @@ void MainDialogPrivate::WriteSettings(QSettings& s) {
 	s.setValue(SETTINGS_CHECK_UPDATES, g_check_updates_on_startup);
 	s.setValue(SETTINGS_CLOSE_TERMINAL, g_close_terminal);
 	s.setValue(SETTINGS_THEME, g_theme);
+	s.setValue(SETTINGS_GAME_PROFILES, g_game_profiles);
+	s.setValue(SETTINGS_DIAGNOSTICS, g_diagnostics);
+	s.setValue(SETTINGS_SH_RECOMMENDED, g_sh_dont_ask);
 
 	s.endGroup();
 }
@@ -509,8 +587,97 @@ void MainDialogPrivate::ReadSettings(QSettings& s) {
 	if (g_theme < 0 || g_theme > 2) {
 		g_theme = 0;
 	}
+	g_game_profiles = s.value(SETTINGS_GAME_PROFILES, true).toBool();
+	g_diagnostics   = s.value(SETTINGS_DIAGNOSTICS, false).toBool();
+	g_sh_dont_ask   = s.value(SETTINGS_SH_RECOMMENDED, false).toBool();
 
 	s.endGroup();
+}
+
+
+// Emiriley: the settings tested best for SILENT HILL: The Short Message that its profile does not
+// set by itself (the experimental fixes stay the user's choice). Offers them when the
+// configuration differs. Returns false to cancel the launch; `dont_ask` is set when the user ticks
+// "Don't ask again".
+static bool AskSilentHillRecommended(QWidget* parent, Configuration* info, bool& dont_ask) {
+	QStringList differences;
+	if (!info->keep_textures) {
+		differences << QObject::tr("Keep textures in GPU memory: on (no texture evictions and re-uploads)");
+	}
+	if (!info->fast_mip_stats) {
+		differences << QObject::tr("Faster mip statistics: on");
+	}
+	if (!info->relaxed_target_barriers) {
+		differences << QObject::tr("Fewer render target barriers: on (about +15% FPS in the busiest views)");
+	}
+	if (!info->batch_submits) {
+		differences << QObject::tr("Batch GPU submits: on (fewer GPU idle gaps)");
+	}
+	if (info->native_rt) {
+		differences << QObject::tr("Native ray tracing: off (no gain in this game)");
+	}
+	if (info->pro_enabled) {
+		differences << QObject::tr("PS5 Pro mode: off (the game has no Pro support)");
+	}
+	if (differences.isEmpty()) {
+		return true;
+	}
+	QMessageBox box(QMessageBox::Question, QObject::tr("Recommended settings"),
+	                QObject::tr("Run with the recommended settings for SILENT HILL: The Short "
+	                            "Message?\n\n- %1")
+	                    .arg(differences.join(QStringLiteral("\n- "))),
+	                QMessageBox::NoButton, parent);
+	auto* recommended = box.addButton(QObject::tr("Use the recommended settings"), QMessageBox::AcceptRole);
+	auto* as_is       = box.addButton(QObject::tr("Run as configured"), QMessageBox::DestructiveRole);
+	box.addButton(QMessageBox::Cancel);
+	box.setDefaultButton(recommended);
+	auto* ask = new QCheckBox(QObject::tr("Don't ask again"));
+	box.setCheckBox(ask);
+	box.exec();
+	dont_ask = ask->isChecked();
+	if (box.clickedButton() == recommended) {
+		info->keep_textures              = true;
+		info->fast_mip_stats             = true;
+		info->relaxed_target_barriers    = true;
+		info->batch_submits              = true;
+		info->native_rt                  = false;
+		info->pro_enabled                = false;
+		return true;
+	}
+	return box.clickedButton() == as_is;
+}
+
+// Emiriley: the emulator commits ~18-20 GB of the PC's memory (RAM + paging file) for a PS5 game.
+// With less available it ends at start ("could not reserve ... for guest direct memory") or later
+// without a word. Warns first; returns false to cancel the launch.
+static bool CheckCommitMemory(QWidget* parent) {
+#if defined(_WIN32)
+	MEMORYSTATUSEX status {};
+	status.dwLength = sizeof(status);
+	if (GlobalMemoryStatusEx(&status) == 0) {
+		return true;
+	}
+	constexpr uint64_t Needed = 20ull * 1024 * 1024 * 1024;
+	if (status.ullAvailPageFile >= Needed) {
+		return true;
+	}
+	QMessageBox box(QMessageBox::Warning, QObject::tr("Not enough memory"),
+	                QObject::tr("Windows can give the emulator only %1 GB of memory (RAM + paging file); "
+	                            "a PS5 game needs about 20 GB. The game may not start or may close by "
+	                            "itself.\n\nClose browsers and other heavy programs, or set a bigger "
+	                            "paging file: System > Advanced system settings > Performance > Settings "
+	                            "> Advanced > Virtual memory > Change: custom size, initial 16384 MB.")
+	                    .arg(static_cast<double>(status.ullAvailPageFile) / (1024.0 * 1024 * 1024), 0, 'f', 1),
+	                QMessageBox::NoButton, parent);
+	auto* launch = box.addButton(QObject::tr("Launch anyway"), QMessageBox::AcceptRole);
+	box.addButton(QMessageBox::Cancel);
+	box.setDefaultButton(launch);
+	box.exec();
+	return box.clickedButton() == launch;
+#else
+	(void)parent;
+	return true;
+#endif
 }
 
 void MainDialogPrivate::Run() {
@@ -519,6 +686,27 @@ void MainDialogPrivate::Run() {
 	}
 	QPointer<ConfigurationItem> item = m_ui->widget->GetSelectedItem();
 	if (item == nullptr) {
+		return;
+	}
+
+	auto info = m_ui->widget->CreateConfiguration(*item);
+	// Emiriley: the profile of the game wins over its configuration.
+	info->emiriley_diagnostics = g_diagnostics;
+	if (g_game_profiles) {
+		const auto* profile = GameProfiles::Apply(info.get());
+		if (profile != nullptr && info->title_id.compare(QStringLiteral("PPSA10112"), Qt::CaseInsensitive) == 0 &&
+		    !g_sh_dont_ask) {
+			bool dont_ask = false;
+			if (!AskSilentHillRecommended(m_main_dialog, info.get(), dont_ask)) {
+				return;
+			}
+			if (dont_ask) {
+				g_sh_dont_ask = true;
+				m_ui->widget->WriteSettings();
+			}
+		}
+	}
+	if (!CheckCommitMemory(m_main_dialog)) {
 		return;
 	}
 
@@ -539,7 +727,6 @@ void MainDialogPrivate::Run() {
 			        Update();
 		        }
 	        });
-	auto info = m_ui->widget->CreateConfiguration(*item);
 	m_main_dialog->RunInterpreter(process, *info, g_close_terminal);
 
 	Update();

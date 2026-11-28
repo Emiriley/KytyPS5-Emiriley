@@ -1,21 +1,70 @@
 #include "common/archive.h"
 #include "common/common.h"
 #include "common/file.h"
+#include "common/logging/log.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
 #include "emulator.h"
+#include "graphics/host_gpu/renderer/pipeline/pipelineHelpers.h"
 #include "kytyGitVersion.h"
 
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <string_view>
 #include <vector>
 #include <magic_enum.hpp>
 
+#if defined(KYTY_PGO_GENERATE)
+#include <chrono>
+#include <cstdlib>
+#include <string>
+#include <system_error>
+#include <thread>
+
+// compiler-rt profile runtime (instrumented builds, CMake KYTY_PGO_GENERATE).
+extern "C" void __llvm_profile_set_filename(const char*);
+extern "C" int  __llvm_profile_write_file(void);
+#endif
+
 using namespace Common;
 using namespace Emulator;
+
+#if defined(KYTY_PGO_GENERATE)
+// The profile runtime writes its counters only at a normal exit, but the run scripts may stop the
+// emulator with TerminateProcess. With KYTY_PGO_FILE=<file.profraw>, a thread writes them every
+// KYTY_PGO_DUMP_SECONDS (default 20) to <file>.tmp and renames that over <file>, so the file always
+// holds the last complete dump.
+static void StartPgoDumps() {
+	const char* file = std::getenv("KYTY_PGO_FILE");
+	if (file == nullptr || *file == '\0') {
+		::printf("PGO: instrumented build without KYTY_PGO_FILE: no profile is written\n");
+		return;
+	}
+	const char* seconds_text = std::getenv("KYTY_PGO_DUMP_SECONDS");
+	const int   seconds =
+	    (seconds_text != nullptr && std::atoi(seconds_text) > 0) ? std::atoi(seconds_text) : 20;
+	static const std::string target = file;
+	static const std::string temp   = target + ".tmp";
+	::printf("PGO: writing the profile to %s every %d s\n", target.c_str(), seconds);
+	std::thread([seconds]() {
+		for (uint32_t dump = 1;; dump++) {
+			std::this_thread::sleep_for(std::chrono::seconds(seconds));
+			__llvm_profile_set_filename(temp.c_str());
+			const int       written = __llvm_profile_write_file();
+			std::error_code error;
+			if (written == 0) {
+				std::filesystem::rename(temp, target, error);
+			}
+			::printf("PGO: dump %u %s\n", dump,
+			         written != 0 ? "failed to write" : (error ? "failed to rename" : "written"));
+			::fflush(stdout);
+		}
+	}).detach();
+}
+#endif
 
 static void PrintUsage() {
 	::printf("%s, %s, ver = %s, git = %s, date = %s\n",
@@ -62,6 +111,22 @@ static void PrintUsage() {
 	::printf("  --amd-cpu                            Apply AMD CPU instruction patches.\n");
 	::printf("  --guest-tsc                          Run the guest TSC at the PS5's 1.6 GHz.\n");
 	::printf("  --vblank-frequency <num>             Virtual vblank frequency. Default: 60.\n");
+	::printf("  --fps-limit <num>                    Show each frame for at least vblank/<num> vblanks\n"
+	         "                                       (30: lock at 30 FPS). Default: 0 (off).\n");
+	::printf("  --fast-mip-stats                     GET_LOD_STATS with fewer atomics (same results for\n"
+	         "                                       the game).\n");
+	::printf("  --skip-mip-stats                     Experimental: no GET_LOD_STATS recording (faster;\n"
+	         "                                       texture streaming may suffer).\n");
+	::printf("  --batch-submits                      Experimental: submit several finished command lists\n"
+	         "                                       together (fewer GPU idle gaps between submits).\n");
+	::printf("  --relaxed-target-barriers            Experimental: fewer barriers for render targets the\n"
+	         "                                       draws also sample (faster, may show artifacts).\n");
+	::printf("  --lazy-direct-memory                 Commit guest direct memory when the game maps it\n"
+	         "                                       instead of all at start (Windows; less commit memory).\n");
+	::printf("  --keep-textures                      Keep unused textures in GPU memory longer (GPUs with much\n"
+	         "                                       memory): fewer evictions and re-uploads.\n");
+	::printf("  --emiriley-diagnostics               Log GPU time per shader, frame pacing and counters\n"
+	         "                                       every 5 s (some GPU overhead).\n");
 	::printf("  --console-language <0-29>            Console language. Default: 1 (English US).\n");
 	::printf("  --vulkan-validation                  Enable Vulkan validation.\n");
 	::printf("  --network-connected                  Use the host local network.\n");
@@ -70,11 +135,20 @@ static void PrintUsage() {
 	         "                                       Implies --vulkan-validation; very slow.\n");
 	::printf("  --shader-validation                  Enable shader validation.\n");
 	::printf("  --shader-cache                       Keep compiled shaders and pipelines between boots.\n");
-	::printf("  --tessellation                      Draw tessellation patches; skipped by default.\n");
+	::printf("  --record-pipeline-catalog           Add the shaders and pipelines this session creates\n"
+	         "                                       to the title's list in _PipelineCache, which later\n"
+	         "                                       sessions compile while the game loads.\n");
+	::printf("  --tessellation                       Draw tessellation patches.\n");
 	::printf("  --occlusion-queries                  Count occlusion query samples on the GPU.\n");
 	::printf("  --relaxed-shader-float               Native GPU float ops in shaders; faster, can be inaccurate.\n");
-	::printf("  --native-rt                          Use native RT on the GPU.\n");
-	::printf("  --lod-stats                          Report bound textures in mip statistics.\n");
+	::printf("  --native-rt                          Experimental: trace the ray tracing passes the\n"
+	         "                                       emulator recognizes with the host GPU's ray\n"
+	         "                                       tracing hardware. Default: off.\n");
+	::printf("  --background-pipelines               Compile new pipelines in the background and skip\n"
+	         "                                       the draws that need them meanwhile.\n");
+	::printf("  --rt-stats                           With --native-rt: count on the GPU the\n"
+	         "                                       rays that go back to the game's own traversal\n"
+	         "                                       (in the [RT] summaries of the log).\n");
 	::printf("  --shader-log-direction <value>       Silent, Console, or File.\n");
 	::printf("  --shader-log-folder <path>           Shader log output folder.\n");
 	::printf("  --command-buffer-dump                Enable command buffer dumps.\n");
@@ -82,6 +156,9 @@ static void PrintUsage() {
 	::printf("  --graphics-debug-dump                Enable graphics debug dumps.\n");
 	::printf("  --printf-direction <value>           Silent, Console, or File.\n");
 	::printf("  --printf-output-file <path>          Guest printf output file.\n");
+	::printf("  --error-log <path>                   Keep the warnings, errors and the report of a\n"
+	         "                                       fatal error of this session in a file, without\n"
+	         "                                       the printf log.\n");
 	::printf("  --profile                            Enable the Tracy profiler.\n");
 	::printf("  --spirv-debug-printf                 Enable SPIR-V debug printf.\n");
 	::printf("  --readback-linear-images             Read back writable linear images on submit.\n");
@@ -205,11 +282,20 @@ static constexpr Flag FLAGS[] = {
     {"--gpu-assisted-validation", &ConfigOptions::gpu_assisted_validation_enabled},
     {"--shader-validation", &ConfigOptions::shader_validation_enabled},
     {"--shader-cache", &ConfigOptions::shader_cache_enabled},
+    {"--record-pipeline-catalog", &ConfigOptions::pipeline_catalog_record},
     {"--tessellation", &ConfigOptions::tessellation_enabled},
     {"--occlusion-queries", &ConfigOptions::occlusion_queries_enabled},
     {"--relaxed-shader-float", &ConfigOptions::relaxed_shader_float},
     {"--native-rt", &ConfigOptions::native_rt},
-    {"--lod-stats", &ConfigOptions::lod_stats_enabled},
+    {"--background-pipelines", &ConfigOptions::background_pipelines},
+    {"--emiriley-diagnostics", &ConfigOptions::emiriley_diagnostics},
+    {"--keep-textures", &ConfigOptions::keep_textures},
+    {"--lazy-direct-memory", &ConfigOptions::lazy_direct_memory},
+    {"--relaxed-target-barriers", &ConfigOptions::relaxed_target_barriers},
+    {"--batch-submits", &ConfigOptions::batch_submits},
+    {"--fast-mip-stats", &ConfigOptions::fast_mip_stats},
+    {"--skip-mip-stats", &ConfigOptions::skip_mip_stats},
+    {"--rt-stats", &ConfigOptions::rt_stats_enabled},
     {"--command-buffer-dump", &ConfigOptions::command_buffer_dump_enabled},
     {"--graphics-debug-dump", &ConfigOptions::graphics_debug_dump_enabled},
     {"--profile", &ConfigOptions::profiler_enabled},
@@ -399,6 +485,11 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				::printf("invalid vblank frequency: %s\n", value.c_str());
 				return false;
 			}
+		} else if (arg == "--fps-limit") {
+			if (!ParseUint32(value, options.config.fps_limit) || options.config.fps_limit > 360) {
+				::printf("invalid FPS limit: %s\n", value.c_str());
+				return false;
+			}
 		} else if (arg == "--flush-draws") {
 			if (!ParseUint32(value, options.config.flush_draws)) {
 				::printf("invalid draw count: %s\n", value.c_str());
@@ -430,6 +521,8 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 			}
 		} else if (arg == "--printf-output-file") {
 			options.config.printf_output_file = Common::PathFromUtf8(value);
+		} else if (arg == "--error-log") {
+			options.config.error_log_file = Common::PathFromUtf8(value);
 		} else if (arg == "--keymap") {
 			const auto split = value.find('=');
 			if (split == std::string::npos || split == 0 || split + 1 == value.size()) {
@@ -450,8 +543,51 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 	return show_help || (!options.app0_dir.empty() && !options.elf.empty());
 }
 
+// An exception no one catches (a worker thread of the program cache, for one) ends the process
+// with 0xC0000409 and no message: name the exception first.
+static void ReportUncaughtException() {
+	std::string message;
+#if defined(__cpp_exceptions)
+	try {
+		if (const auto exception = std::current_exception(); exception != nullptr) {
+			std::rethrow_exception(exception);
+		}
+		message = "terminate called without an active exception\n";
+	} catch (const std::exception& error) {
+		message = std::string("terminate: uncaught exception: ") + error.what() + "\n";
+	} catch (...) {
+		message = "terminate: uncaught exception of an unknown type\n";
+	}
+#else
+	message = "terminate called\n";
+#endif
+	std::fputs(message.c_str(), stderr);
+	std::fflush(stderr);
+	Log::WriteToSessionLog(message);
+	Log::Flush();
+	std::abort();
+}
+
 static int Main(int argc, char* argv[]) {
+	std::set_terminate(ReportUncaughtException);
+	// A pipeline helper of an emulator (see PipelineHelpers): its spec, then the emulator's own
+	// options, for the device.
+	if (argc >= 3 && std::string_view(argv[1]) == "--pipeline-helper") {
+		InitializeThreads();
+		std::vector<char*> arguments {argv[0]};
+		arguments.insert(arguments.end(), argv + 3, argv + argc);
+		RunOptions options;
+		bool       show_help = false;
+		(void)ParseArgs(static_cast<int>(arguments.size()), arguments.data(), options, show_help);
+		return Libs::Graphics::RunPipelineHelper(argv[2], options.config);
+	}
+	// After a LoadExec, the guest memory of the process that started this one must be gone first.
+	Emulator::WaitForLoadExecParent();
 	InitializeThreads();
+#if defined(KYTY_PGO_GENERATE)
+	// After the address-space reservations: the thread's stack must not land in the guest range.
+	StartPgoDumps();
+#endif
 
 	RunOptions options;
 	bool       show_help = false;

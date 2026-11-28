@@ -1,0 +1,2 @@
+# Pipeline catalogs are text whose bytes do not depend on the platform.
+assets/pipelines/*.kpc text eol=lf

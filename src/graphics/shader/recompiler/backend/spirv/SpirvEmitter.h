@@ -22,16 +22,29 @@ struct Profile {
 	bool r8g8_srgb_views = false;
 	// Native float ops: NaN, signed-zero and denormal results may differ from the guest.
 	bool relaxed_float = false;
+	// Emiriley (--fast-mip-stats): GET_LOD_STATS counts are added only while they read zero (the
+	// game only tests them for zero), instead of one atomic add per counted lane.
+	bool fast_mip_stats = false;
 };
 
 inline constexpr Profile DefaultProfile {};
 
 // Resets and writes backend IDs and descriptor indices; do not emit the same program concurrently.
+// mip_stats_records=false emits the plain variant of a pixel shader instrumented for GET_LOD_STATS
+// (UsesMipStats): the same bindings and code without the per-sample recording, whose storage
+// buffer atomics make the driver run the depth and stencil tests after a shader that can discard.
+// ray_stats: the native ray tracing sites count the rays they send back to the guest traversal
+// (CompileOptions::ray_stats).
 std::vector<uint32_t> EmitProgram(IR::Program& program, ShaderStageInputInfo input_info,
                                   uint32_t       push_data_start_dword = 0,
                                   const Profile& profile               = DefaultProfile,
-                                  bool           emit_debug_info       = false);
+                                  bool           emit_debug_info       = false,
+                                  bool           mip_stats_records     = true,
+                                  bool           ray_stats             = false);
 
+// A pixel shader that samples an image through a T# the draw supplies records GET_LOD_STATS
+// mip statistics for it (see LodStatsCounter).
+[[nodiscard]] bool UsesMipStats(const IR::Program& program);
 } // namespace Libs::Graphics::ShaderRecompiler::Spirv
 
 #endif /* EMULATOR_INCLUDE_EMULATOR_GRAPHICS_SHADER_RECOMPILER_SPIRVEMITTER_H_ */

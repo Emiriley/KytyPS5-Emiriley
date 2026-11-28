@@ -2,9 +2,14 @@
 
 #include "common/assert.h"
 #include "common/debugCounters.h"
+#include "common/threads.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <memory>
+#include <mutex>
+#include <string_view>
 
 namespace Config {
 
@@ -29,7 +34,8 @@ void Load(const ConfigOptions& cfg) {
 	EXIT_IF(cfg.keyboard_player > static_cast<uint32_t>(MAX_PLAYERS));
 
 	*g_config = cfg;
-	Common::DebugCounters::SetEnabled(cfg.perf_overlay_enabled);
+	// The diagnostics report the same counters as the performance panel.
+	Common::DebugCounters::SetEnabled(cfg.perf_overlay_enabled || cfg.emiriley_diagnostics);
 }
 
 uint32_t GetScreenWidth() {
@@ -145,6 +151,43 @@ uint32_t GetVblankFrequency() {
 	return std::clamp(g_config->vblank_frequency, 30u, 360u);
 }
 
+bool FastMipStatsEnabled() {
+	return g_config->fast_mip_stats;
+}
+
+bool SkipMipStatsEnabled() {
+	return g_config->skip_mip_stats;
+}
+
+bool BatchSubmitsEnabled() {
+	return g_config->batch_submits;
+}
+
+bool RelaxedTargetBarriersEnabled() {
+	return g_config->relaxed_target_barriers;
+}
+
+bool LazyDirectMemoryEnabled() {
+	return g_config->lazy_direct_memory;
+}
+
+bool KeepTexturesEnabled() {
+	return g_config->keep_textures;
+}
+
+bool EmirileyDiagnosticsEnabled() {
+	return g_config->emiriley_diagnostics;
+}
+
+uint32_t GetMinFlipInterval() {
+	const auto limit = g_config->fps_limit;
+	if (limit == 0) {
+		return 1;
+	}
+	const auto vblank = GetVblankFrequency();
+	return std::max(1u, (vblank + limit / 2) / limit);
+}
+
 uint32_t GetConsoleLanguage() {
 	return g_config->console_language;
 }
@@ -167,6 +210,18 @@ bool ShaderValidationEnabled() {
 
 bool ShaderCacheEnabled() {
 	return g_config->shader_cache_enabled;
+}
+
+bool PipelineCatalogEnabled() {
+	return g_config->pipeline_catalog_enabled;
+}
+
+bool PipelineCatalogRecord() {
+	return g_config->pipeline_catalog_record;
+}
+
+PipelinePrecompile GetPipelinePrecompile() {
+	return g_config->pipeline_precompile;
 }
 
 LogDirection GetShaderLogDirection() {
@@ -195,6 +250,10 @@ LogDirection GetPrintfDirection() {
 
 std::filesystem::path GetPrintfOutputFile() {
 	return g_config->printf_output_file;
+}
+
+std::filesystem::path GetErrorLogFile() {
+	return g_config->error_log_file;
 }
 
 bool ProfilerEnabled() {
@@ -249,8 +308,16 @@ bool NativeRtEnabled() {
 	return g_config->native_rt;
 }
 
-bool LodStatsEnabled() {
-	return g_config->lod_stats_enabled;
+bool BackgroundPipelinesEnabled() {
+	return g_config->background_pipelines;
+}
+
+bool NativeRayTracingEnabled() {
+	return g_config->native_rt;
+}
+
+bool RayTracingStatsEnabled() {
+	return g_config->native_rt && g_config->rt_stats_enabled;
 }
 
 bool TrophyEnabled() {
@@ -267,6 +334,52 @@ bool PlayGoHackEnabled() {
 
 bool SkipNoticeScreen() {
 	return g_config->skip_notice_screen;
+}
+
+void ConfigureGpuStageThread(GpuStageThread stage) {
+	// Five physical cores away from core 0 (SMT siblings are adjacent), on the first core complex
+	// of 12-core and larger Ryzen CPUs, so that the stages share its L3.
+	static const std::array<int, 5> cpus = [] {
+		std::array<int, 5> result {4, 6, 8, 10, 2};
+		const char*        value = std::getenv("KYTY_GPU_THREAD_CPUS");
+		if (value == nullptr) {
+			return result;
+		}
+		if (std::string_view(value) == "off") {
+			return std::array<int, 5> {-1, -1, -1, -1, -1};
+		}
+		// Stages without a listed CPU keep their default.
+		for (auto& cpu: result) {
+			if (*value == '\0') {
+				break;
+			}
+			char* end = nullptr;
+			cpu       = static_cast<int>(std::strtol(value, &end, 10));
+			if (end == value) {
+				EXIT("invalid KYTY_GPU_THREAD_CPUS: %s\n", std::getenv("KYTY_GPU_THREAD_CPUS"));
+			}
+			value = *end == ',' ? end + 1 : end;
+		}
+		return result;
+	}();
+	static const bool high_priority = [] {
+		const char* value = std::getenv("KYTY_GPU_THREAD_PRIORITY");
+		return value == nullptr || std::string_view(value) != "0";
+	}();
+	if (high_priority) {
+		Common::Thread::RaiseCurrentPriority();
+	}
+	// Guest threads that spin while they wait for work (some games keep a dozen job workers busy
+	// that way) otherwise run on the SMT siblings of the pinned stages and slow them down: give the
+	// stages whole physical cores.
+	static std::once_flag reserved;
+	std::call_once(reserved, [] { Common::Thread::ReserveCores(cpus); });
+	Common::Thread::PinCurrent(cpus[static_cast<uint32_t>(stage)]);
+}
+
+uint32_t GpuPipelineStages() {
+	// Tools and tests that do not load a configuration run the GPU inline.
+	return g_config != nullptr ? g_config->gpu_pipeline_stages : 0;
 }
 
 #if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS

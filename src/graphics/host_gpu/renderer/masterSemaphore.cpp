@@ -1,5 +1,9 @@
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 
+#include "graphics/host_gpu/renderer/emirileyDiagnostics.h"
+
+#include <chrono>
+
 #include "common/assert.h"
 #include "common/debugCounters.h"
 #include "graphics/host_gpu/graphicContext.h"
@@ -48,10 +52,19 @@ void MasterSemaphore::Wait(uint64_t tick) {
 	wait_info.pSemaphores    = &m_semaphore;
 	wait_info.pValues        = &tick;
 
-	Common::DebugCounters::ScopedTimer timer(Common::DebugCounters::Counter::GpuWaits,
-	                                         Common::DebugCounters::Counter::GpuWaitNs);
-	const auto result = m_graphics.device.waitSemaphores(&wait_info, UINT64_MAX);
-	EXIT_NOT_IMPLEMENTED(result != vk::Result::eSuccess);
+	const auto wait_started = EmirileyDiagnostics::Enabled() ? std::chrono::steady_clock::now()
+	                                                         : std::chrono::steady_clock::time_point {};
+	{
+		Common::DebugCounters::ScopedTimer timer(Common::DebugCounters::Counter::GpuWaits,
+		                                         Common::DebugCounters::Counter::GpuWaitNs);
+		const auto result = m_graphics.device.waitSemaphores(&wait_info, UINT64_MAX);
+		EXIT_NOT_IMPLEMENTED(result != vk::Result::eSuccess);
+	}
+	if (wait_started != std::chrono::steady_clock::time_point {}) {
+		EmirileyDiagnostics::NoteGpuWait(std::chrono::duration<double, std::milli>(
+		                                     std::chrono::steady_clock::now() - wait_started)
+		                                     .count());
+	}
 	Refresh();
 }
 

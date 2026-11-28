@@ -1,5 +1,7 @@
 #include "updateRelease.h"
 
+#include "kytyGitVersion.h"
+
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -7,6 +9,32 @@
 #include <QRegularExpression>
 
 namespace UpdateRelease {
+
+QString Repository() {
+#if defined(KYTY_FORK_BUILD)
+	return QString::fromLatin1(KYTY_BUILD_REPOSITORY);
+#else
+	return QStringLiteral("KytyPS5/KytyPS5");
+#endif
+}
+
+QString LatestUrl() {
+	return QStringLiteral("https://api.github.com/repos/%1/releases/latest").arg(Repository());
+}
+
+QString TagUrl(const QString& encoded_tag) {
+	return QStringLiteral("https://api.github.com/repos/%1/releases/tags/%2")
+	    .arg(Repository(), encoded_tag);
+}
+
+QString PageUrl(const QString& encoded_tag) {
+	return QStringLiteral("https://github.com/%1/releases/tag/%2").arg(Repository(), encoded_tag);
+}
+
+QString DownloadUrl(const QString& encoded_tag, const QString& encoded_asset) {
+	return QStringLiteral("https://github.com/%1/releases/download/%2/%3")
+	    .arg(Repository(), encoded_tag, encoded_asset);
+}
 
 QString PlatformSuffix() {
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
@@ -40,7 +68,7 @@ Info Parse(const QByteArray& data, const QString& platform_suffix) {
 	}
 	info.published_at      = published_at;
 	const auto encoded_tag = QString::fromLatin1(QUrl::toPercentEncoding(info.tag));
-	info.page_url          = QUrl(PAGE_URL.arg(encoded_tag));
+	info.page_url          = QUrl(PageUrl(encoded_tag));
 
 	if (platform_suffix.isEmpty()) {
 		info.error = QObject::tr("Built-in updates are unavailable for this platform.");
@@ -62,7 +90,7 @@ Info Parse(const QByteArray& data, const QString& platform_suffix) {
 			return info;
 		}
 		const auto encoded_asset = QString::fromLatin1(QUrl::toPercentEncoding(asset_name));
-		info.download_url        = QUrl(DOWNLOAD_URL.arg(encoded_tag, encoded_asset));
+		info.download_url        = QUrl(DownloadUrl(encoded_tag, encoded_asset));
 		info.sha256              = QByteArray::fromHex(digest.mid(7).toLatin1());
 		info.size                = size;
 		return info;

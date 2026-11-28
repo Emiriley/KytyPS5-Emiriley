@@ -40,6 +40,9 @@ QVariantMap Configuration::GameSettings() const {
 	KYTY_CFG_SET(occlusion_queries_enabled);
 	KYTY_CFG_SET(relaxed_shader_float);
 	KYTY_CFG_SET(shader_cache_enabled);
+	KYTY_CFG_SET(native_rt);
+	KYTY_CFG_SET(background_pipelines);
+	KYTY_CFG_SET(pipeline_catalog_record);
 	KYTY_CFG_SET(trophy_enabled);
 	KYTY_CFG_SET(trophy_duration_seconds);
 	KYTY_CFG_SET(perf_overlay_enabled);
@@ -47,6 +50,13 @@ QVariantMap Configuration::GameSettings() const {
 	KYTY_CFG_SET(network_connected);
 	KYTY_CFG_SET(psn_emulation_enabled);
 	KYTY_CFG_SET(vblank_frequency);
+	KYTY_CFG_SET(fps_limit);
+	KYTY_CFG_SET(keep_textures);
+	KYTY_CFG_SET(lazy_direct_memory);
+	KYTY_CFG_SET(relaxed_target_barriers);
+	KYTY_CFG_SET(batch_submits);
+	KYTY_CFG_SET(fast_mip_stats);
+	KYTY_CFG_SET(skip_mip_stats);
 	KYTY_CFG_SET(console_language);
 	KYTY_CFG_SET(vulkan_validation_enabled);
 	KYTY_CFG_SET(shader_validation_enabled);
@@ -99,16 +109,29 @@ void Configuration::ReadGameSettingsValues(const Settings& s) {
 	KYTY_CFG_GET(sync_raw_image_buffers);
 	KYTY_CFG_GET(flush_draws);
 	KYTY_CFG_GET(tessellation_enabled);
-	KYTY_CFG_GET(occlusion_queries_enabled);
+	// Emiriley: on unless the configuration saved it off.
+	occlusion_queries_enabled = s.value("occlusion_queries_enabled", true).toBool();
 	KYTY_CFG_GET(relaxed_shader_float);
 	shader_cache_enabled = s.value("shader_cache_enabled", shader_cache_enabled).toBool();
-	trophy_enabled       = s.value("trophy_enabled", trophy_enabled).toBool();
+	KYTY_CFG_GET(native_rt);
+	// Emiriley: on unless the configuration saved it off.
+	background_pipelines = s.value("background_pipelines", true).toBool();
+	KYTY_CFG_GET(pipeline_catalog_record);
+	trophy_enabled   = s.value("trophy_enabled", trophy_enabled).toBool();
 	KYTY_CFG_GET(trophy_duration_seconds);
 	KYTY_CFG_GET(perf_overlay_enabled);
 	KYTY_CFG_GET(skip_notice_screen);
 	KYTY_CFG_GET(network_connected);
 	KYTY_CFG_GET(psn_emulation_enabled);
 	vblank_frequency = s.value("vblank_frequency", vblank_frequency).toInt();
+	fps_limit        = s.value("fps_limit", 0).toInt();
+	// Emiriley: on unless the configuration saved them off.
+	keep_textures    = s.value("keep_textures", true).toBool();
+	lazy_direct_memory = s.value("lazy_direct_memory", true).toBool();
+	relaxed_target_barriers = s.value("relaxed_target_barriers", true).toBool();
+	batch_submits = s.value("batch_submits", true).toBool();
+	fast_mip_stats = s.value("fast_mip_stats", true).toBool();
+	skip_mip_stats = s.value("skip_mip_stats", false).toBool();
 	console_language = s.value("console_language", console_language).toInt();
 	if (console_language < 0 || console_language > MAX_CONSOLE_LANGUAGE) {
 		console_language = DEFAULT_CONSOLE_LANGUAGE;

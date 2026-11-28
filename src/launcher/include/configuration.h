@@ -118,15 +118,18 @@ public:
 	bool                   hdr_enabled                 = false;
 	bool                   hide_cursor_enabled         = false;
 	bool                   stretch_enabled             = false;
-	bool                   readback_linear_images      = false;
+	bool                   readback_linear_images      = true;
 	bool                   readback_tiled_images       = false;
 	bool                   readback_storage_images     = false;
 	bool                   sync_raw_image_buffers      = false;
 	int                    flush_draws                 = 0;
-	bool                   tessellation_enabled        = false;
-	bool                   occlusion_queries_enabled   = false;
+	bool                   tessellation_enabled        = true;
+	bool                   occlusion_queries_enabled   = true;
 	bool                   relaxed_shader_float        = false;
 	bool                   shader_cache_enabled        = true;
+	bool                   native_rt                   = false;
+	bool                   background_pipelines        = true;
+	bool                   pipeline_catalog_record    = false;
 	bool                   trophy_enabled              = true;
 	int                    trophy_duration_seconds     = 6;
 	bool                   perf_overlay_enabled        = false;
@@ -134,6 +137,16 @@ public:
 	bool                   network_connected           = false;
 	bool                   psn_emulation_enabled       = false;
 	int                    vblank_frequency            = 60;
+	int                    fps_limit                   = 0;
+	// Emiriley: set at launch from the main window, not saved with the configuration.
+	bool                   emiriley_diagnostics        = false;
+	// Emiriley: on by default (tested in Silent Hill: The Short Message).
+	bool                   keep_textures               = true;
+	bool                   lazy_direct_memory          = true;
+	bool                   relaxed_target_barriers     = true;
+	bool                   batch_submits               = true;
+	bool                   fast_mip_stats              = true;
+	bool                   skip_mip_stats              = false;
 	int                    console_language            = DEFAULT_CONSOLE_LANGUAGE;
 	bool                   vulkan_validation_enabled   = false;
 	bool                   shader_validation_enabled   = false;
@@ -150,9 +163,9 @@ public:
 	QString                dlss_folder;
 	QString                fsr_folder;
 	bool                   amd_cpu_enabled             = false;
-	bool                   guest_tsc_enabled           = false;
+	bool                   guest_tsc_enabled           = true;
 #if defined(_WIN32)
-	bool red_zone_protection_enabled = false;
+	bool red_zone_protection_enabled = true;
 #endif
 	QStringList host_input_mapping;
 
@@ -178,6 +191,9 @@ public:
 		occlusion_queries_enabled   = other.occlusion_queries_enabled;
 		relaxed_shader_float        = other.relaxed_shader_float;
 		shader_cache_enabled        = other.shader_cache_enabled;
+		native_rt                   = other.native_rt;
+		background_pipelines        = other.background_pipelines;
+		pipeline_catalog_record    = other.pipeline_catalog_record;
 		trophy_enabled              = other.trophy_enabled;
 		trophy_duration_seconds     = other.trophy_duration_seconds;
 		perf_overlay_enabled        = other.perf_overlay_enabled;
@@ -185,6 +201,14 @@ public:
 		network_connected           = other.network_connected;
 		psn_emulation_enabled       = other.psn_emulation_enabled;
 		vblank_frequency            = other.vblank_frequency;
+		fps_limit                   = other.fps_limit;
+		emiriley_diagnostics        = other.emiriley_diagnostics;
+		keep_textures               = other.keep_textures;
+		lazy_direct_memory          = other.lazy_direct_memory;
+		relaxed_target_barriers     = other.relaxed_target_barriers;
+		batch_submits               = other.batch_submits;
+		fast_mip_stats              = other.fast_mip_stats;
+		skip_mip_stats              = other.skip_mip_stats;
 		console_language            = other.console_language;
 		vulkan_validation_enabled   = other.vulkan_validation_enabled;
 		shader_validation_enabled   = other.shader_validation_enabled;

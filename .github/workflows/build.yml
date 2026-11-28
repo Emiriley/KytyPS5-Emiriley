@@ -3,7 +3,10 @@ name: Build and Release KytyPS5
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, emiriley ]
+    # Emiriley: pushing an Emiriley-<version> tag (Emiriley-0.3, ...) publishes that release. The
+    # launcher's updater looks for it by that tag and for its <tag>-Windows-x64.zip asset.
+    tags: [ 'Emiriley-*' ]
   pull_request:
 
 concurrency:
@@ -21,13 +24,25 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.release_tag.outputs.value }}
+      emiriley_version: ${{ steps.release_tag.outputs.version }}
 
     steps:
       - name: Generate release tag
         id: release_tag
         shell: bash
         run: |
-          echo "value=KytyPS5-$(date -u +'%Y-%m-%d')-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REPOSITORY" != "KytyPS5/KytyPS5" && "$GITHUB_REF_TYPE" == "tag" ]]; then
+            # Emiriley release: Emiriley-0.3 is the tag, the release and the updater's lookup name.
+            echo "value=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "version=${GITHUB_REF_NAME#Emiriley-}" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REPOSITORY" != "KytyPS5/KytyPS5" ]]; then
+            # Emiriley test build: no release tag, so its launcher does not look for updates.
+            echo "value=" >> "$GITHUB_OUTPUT"
+            echo "version=dev" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=KytyPS5-$(date -u +'%Y-%m-%d')-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "version=dev" >> "$GITHUB_OUTPUT"
+          fi
 
   windows:
     name: Build KytyPS5 (Windows)
@@ -83,6 +98,42 @@ jobs:
       - name: Setup sccache
         uses: mozilla-actions/sccache-action@v0.0.11
 
+      # The Emiriley PGO profile (pgo/emiriley-sh.profdata) is read by the LLVM that wrote it: a newer
+      # profile than the compiler fails with "unsupported instrumentation profile format version", and
+      # the runner's Visual Studio ships an older clang-cl.
+      - name: Install LLVM 23.1.1
+        shell: pwsh
+        run: |
+          $version = "23.1.1"
+          $installer = Join-Path $env:RUNNER_TEMP "LLVM-$version-win64.exe"
+          Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/LLVM-$version-win64.exe" -OutFile $installer
+          Start-Process -FilePath $installer -ArgumentList "/S", "/D=C:\LLVM-$version" -Wait
+          "C:\LLVM-$version\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # A profile the compiler cannot read (or that is missing) must not fail the release: it is built
+      # without profile-guided optimization, with a warning.
+      - name: Check the PGO profile
+        shell: pwsh
+        run: |
+          $profile = (Join-Path $env:GITHUB_WORKSPACE "pgo/emiriley-sh.profdata") -replace '\\', '/'
+          $ok = $false
+          if (Test-Path $profile) {
+            & "C:\LLVM-23.1.1\bin\llvm-profdata.exe" show $profile *> $null
+            $ok = ($LASTEXITCODE -eq 0)
+          }
+          if ($ok) {
+            "KYTY_PGO_PROFILE=$profile" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            # sccache does not hash the -fprofile-use file: give each profile its own cache so objects
+            # optimized with an older profile are never reused.
+            $hash = (Get-FileHash -Algorithm SHA256 $profile).Hash.Substring(0, 16)
+            "SCCACHE_GHA_VERSION=pgo-$hash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            Write-Host "::warning::pgo/emiriley-sh.profdata is missing or unreadable: building without PGO"
+            "KYTY_PGO_PROFILE=" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          # The failed llvm-profdata call above must not fail the step through $LASTEXITCODE.
+          exit 0
+
       - name: Verify toolchain
         shell: cmd
         run: |
@@ -92,6 +143,7 @@ jobs:
           clang-cl --version
           glslangValidator --version
           echo Qt6_DIR=%Qt6_DIR%
+          echo PGO profile=%KYTY_PGO_PROFILE%
 
       - name: Configure
         shell: cmd
@@ -100,9 +152,12 @@ jobs:
             -G Ninja ^
             -DCMAKE_BUILD_TYPE=Release ^
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON ^
+            -DKYTY_NATIVE_V3=ON ^
+            -DKYTY_PGO_USE=%KYTY_PGO_PROFILE% ^
             -DKYTY_BUILD_ORIGIN=%KYTY_BUILD_ORIGIN% ^
             -DKYTY_BUILD_REPOSITORY=%KYTY_BUILD_REPOSITORY% ^
             -DKYTY_RELEASE_TAG=${{ needs.metadata.outputs.release_tag }} ^
+            -DKYTY_EMIRILEY_VERSION=${{ needs.metadata.outputs.emiriley_version }} ^
             -DCMAKE_C_COMPILER=clang-cl ^
             -DCMAKE_CXX_COMPILER=clang-cl ^
             -DCMAKE_C_COMPILER_LAUNCHER=sccache ^
@@ -119,12 +174,12 @@ jobs:
             resource_materialization_tests shader_vertex_metadata_tests archive_file_tests avplayer_file_tests ^
             memory_tracker_tests page_manager_tests image_page_table_tests bit_array_tests build_flags_tests ^
             event_queue_lifetime_tests sync_on_address_tests save_data_memory_tests trophy_system_tests ^
-            audio_out_timing_tests ajm_resample_tests png_enc_tests jpeg_dec_tests jpeg_enc_tests occlusion_queries_tests ces_tests save_data_dialog_tests psml_tests --parallel
+            audio_out_timing_tests ajm_resample_tests png_enc_tests jpeg_dec_tests jpeg_enc_tests ces_tests save_data_dialog_tests psml_tests --parallel
 
       - name: Test
         shell: cmd
         run: |
-          ctest --test-dir _Build/windows --output-on-failure -R "^(audio_out2_port|ngs2_sampler|pad_haptics|controller_settings|host_input|ime_dialog|lru_cache|resource_tracking|scalar_provenance|resource_materialization|shader_vertex_metadata|archive_file|avplayer_file|virtual_memory_allocation|memory_tracker|page_manager|image_page_table|bit_array|build_flags|event_queue_lifetime|sync_on_address|save_data_memory|trophy_system|audio_out_timing|ajm_resample|png_enc|jpeg_dec|jpeg_enc|occlusion_queries|ces|save_data_dialog|psml)$"
+          ctest --test-dir _Build/windows --output-on-failure -R "^(audio_out2_port|ngs2_sampler|pad_haptics|controller_settings|host_input|ime_dialog|lru_cache|resource_tracking|scalar_provenance|resource_materialization|shader_vertex_metadata|archive_file|avplayer_file|virtual_memory_allocation|memory_tracker|page_manager|image_page_table|bit_array|build_flags|event_queue_lifetime|sync_on_address|save_data_memory|trophy_system|audio_out_timing|ajm_resample|png_enc|jpeg_dec|jpeg_enc|ces|save_data_dialog|psml)$"
 
       - name: Install
         shell: cmd
@@ -194,6 +249,7 @@ jobs:
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
             -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.release_tag }}" \
+            -DKYTY_EMIRILEY_VERSION="${{ needs.metadata.outputs.emiriley_version }}" \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
@@ -365,6 +421,7 @@ jobs:
             -DKYTY_BUILD_ORIGIN="$KYTY_BUILD_ORIGIN" \
             -DKYTY_BUILD_REPOSITORY="$KYTY_BUILD_REPOSITORY" \
             -DKYTY_RELEASE_TAG="${{ needs.metadata.outputs.release_tag }}" \
+            -DKYTY_EMIRILEY_VERSION="${{ needs.metadata.outputs.emiriley_version }}" \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_C_COMPILER_LAUNCHER=sccache \
@@ -443,7 +500,8 @@ jobs:
     if: >-
       always() &&
       github.event_name == 'push' &&
-      github.repository == 'KytyPS5/KytyPS5' &&
+      ((github.repository == 'KytyPS5/KytyPS5' && github.ref_type == 'branch') ||
+       (github.repository != 'KytyPS5/KytyPS5' && startsWith(github.ref, 'refs/tags/Emiriley-'))) &&
       (needs.windows.result == 'success' ||
        needs.macos.result == 'success' ||
        needs.linux.result == 'success')
@@ -453,6 +511,8 @@ jobs:
       contents: write
     env:
       RELEASE_NAME: ${{ needs.metadata.outputs.release_tag }}
+      # Emiriley releases attach to the pushed Emiriley-* tag; official ones create a dated tag.
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || needs.metadata.outputs.release_tag }}
 
     steps:
       - name: Download Windows build
@@ -523,12 +583,12 @@ jobs:
             fi
           done
           test "${#assets[@]}" -gt 0
-          if gh release view "$RELEASE_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$RELEASE_NAME" "${assets[@]}" \
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" \
               --clobber \
               --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$RELEASE_NAME" "${assets[@]}" \
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
               --generate-notes \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \

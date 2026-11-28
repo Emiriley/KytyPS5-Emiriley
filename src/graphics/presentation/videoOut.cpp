@@ -13,6 +13,7 @@
 #include "graphics/guest_gpu/graphicsRun.h"
 #include "graphics/guest_gpu/tile.h"
 #include "graphics/host_gpu/renderer/image/imageInfo.h"
+#include "graphics/host_gpu/renderer/emirileyDiagnostics.h"
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/presentation/performanceOverlay.h"
@@ -482,9 +483,10 @@ static int DeleteVideoOutEvent(int handle, EventQueue::KernelEqueue eq, VideoOut
 }
 
 // A flip is due once flip_rate + 1 vblanks have passed since the last flip, so a late frame flips
-// at the next vblank.
+// at the next vblank. --fps-limit raises that interval (Emiriley: 30 FPS lock).
 static bool IsFlipDueLocked(const VideoOutConfig& cfg) {
-	const auto interval = static_cast<uint64_t>(cfg.flip_rate) + 1;
+	const auto interval = std::max(static_cast<uint64_t>(cfg.flip_rate) + 1,
+	                               static_cast<uint64_t>(Config::GetMinFlipInterval()));
 
 	return interval <= 1 || cfg.vblank_status.count - cfg.flip_vblank >= interval;
 }
@@ -886,6 +888,7 @@ bool FlipQueue::Reserve(VideoOutConfig& cfg, int index, int64_t flip_arg, FlipRe
 	pending.push_back(r);
 	request_id = r.id;
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::FlipsRequested);
+	Graphics::EmirileyDiagnostics::OnFrame();
 
 	cfg.flip_status.flipPendingNum++;
 	cfg.flip_status.submitProcessTimeCounter = r.submit_ptc;

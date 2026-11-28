@@ -120,6 +120,26 @@
         </widget>
        </item>
        <item>
+        <widget class="QCheckBox" name="emiriley_diagnostics">
+         <property name="toolTip">
+          <string>Writes GPU time per shader, frame pacing, hitches and pipeline waits to the session log (_Logs) every 5 s. Costs some GPU time: turn it on only to test.</string>
+         </property>
+         <property name="text">
+          <string>Emiriley diagnostics</string>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="game_profiles">
+         <property name="text">
+          <string>Emiriley game profiles</string>
+         </property>
+         <property name="checked">
+          <bool>true</bool>
+         </property>
+        </widget>
+       </item>
+       <item>
         <layout class="QHBoxLayout" name="themeLayout">
          <item>
           <widget class="QLabel" name="label_theme">

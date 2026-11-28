@@ -90,6 +90,13 @@ bool UpdateChecker::IsSupported() {
 #if defined(KYTY_OFFICIAL_BUILD) && defined(NDEBUG)
 	return !QString::fromLatin1(KYTY_GIT_HASH).endsWith(QStringLiteral("-dirty")) &&
 	       !UpdateRelease::PlatformSuffix().isEmpty();
+#elif defined(KYTY_FORK_BUILD) && defined(NDEBUG)
+	// Emiriley: a release build (one with its release tag, such as Emiriley-0.3) updates from the
+	// releases of its own repository; test builds have no tag and never update.
+	return !QString::fromLatin1(KYTY_GIT_HASH).endsWith(QStringLiteral("-dirty")) &&
+	       !UpdateRelease::PlatformSuffix().isEmpty() &&
+	       !QString::fromLatin1(KYTY_RELEASE_TAG).isEmpty() &&
+	       UpdateRelease::Repository().count(QLatin1Char('/')) == 1;
 #else
 	return false;
 #endif
@@ -172,7 +179,7 @@ void UpdateChecker::Check(bool manual) {
 	}
 	m_busy = true;
 	emit CheckingChanged(true);
-	FetchRelease(QUrl(UpdateRelease::LATEST_URL), [this, manual](UpdateRelease::Info latest) {
+	FetchRelease(QUrl(UpdateRelease::LatestUrl()), [this, manual](UpdateRelease::Info latest) {
 		m_release = std::move(latest);
 		if (!m_release.published_at.isValid()) {
 			Finish(m_release.error, manual);
@@ -181,7 +188,7 @@ void UpdateChecker::Check(bool manual) {
 		} else {
 			// Date/hash tags cannot order releases published on the same day.
 			const auto tag = QUrl::toPercentEncoding(QString::fromLatin1(KYTY_RELEASE_TAG));
-			FetchRelease(QUrl(UpdateRelease::TAG_URL.arg(QString::fromLatin1(tag))),
+			FetchRelease(QUrl(UpdateRelease::TagUrl(QString::fromLatin1(tag))),
 			             [this, manual](const UpdateRelease::Info& current) {
 				             CheckCurrent(current, manual);
 			             });

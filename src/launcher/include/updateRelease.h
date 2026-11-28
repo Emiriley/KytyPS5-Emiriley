@@ -8,14 +8,14 @@
 
 namespace UpdateRelease {
 
-inline const QString LATEST_URL =
-    QStringLiteral("https://api.github.com/repos/KytyPS5/KytyPS5/releases/latest");
-inline const QString TAG_URL =
-    QStringLiteral("https://api.github.com/repos/KytyPS5/KytyPS5/releases/tags/%1");
-inline const QString PAGE_URL =
-    QStringLiteral("https://github.com/KytyPS5/KytyPS5/releases/tag/%1");
-inline const QString DOWNLOAD_URL =
-    QStringLiteral("https://github.com/KytyPS5/KytyPS5/releases/download/%1/%2");
+// The GitHub repository whose releases the launcher updates from: KytyPS5/KytyPS5 for official
+// builds; an Emiriley build updates from its own repository (KYTY_BUILD_REPOSITORY).
+[[nodiscard]] QString Repository();
+// API and page addresses of that repository's releases; tags and asset names percent-encoded.
+[[nodiscard]] QString LatestUrl();
+[[nodiscard]] QString TagUrl(const QString& encoded_tag);
+[[nodiscard]] QString PageUrl(const QString& encoded_tag);
+[[nodiscard]] QString DownloadUrl(const QString& encoded_tag, const QString& encoded_asset);
 
 struct Info {
 	QString    tag;

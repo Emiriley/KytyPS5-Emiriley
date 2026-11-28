@@ -81,8 +81,13 @@ TileManager::~TileManager() {
 TileManager::Tiling TileManager::Prepare(bool tile, uint64_t tiled_capacity,
                                          uint64_t linear_capacity, const ImageInfo& info,
                                          uint32_t levels, uint64_t source_offset,
-                                         uint64_t target_offset) {
+                                         uint64_t target_offset, const LayerRun* run) {
 	levels = levels != 0 ? levels : info.resources.levels;
+	EXIT_IF(run != nullptr && (!info.LayersTransferable() || run->count == 0 ||
+	                           run->first >= info.resources.layers ||
+	                           run->count > info.resources.layers - run->first));
+	const auto run_layout =
+	    run != nullptr ? info.LayerRunLinearLayout(run->count) : ImageInfo::LayerRunLayout {};
 	EXIT_IF(levels == 0 || levels > MaxMipLevels || levels > info.resources.levels ||
 	        tiled_capacity == 0 || linear_capacity == 0);
 	EXIT_NOT_IMPLEMENTED(tiled_capacity > UINT32_MAX || linear_capacity > UINT32_MAX);
@@ -123,12 +128,13 @@ TileManager::Tiling TileManager::Prepare(bool tile, uint64_t tiled_capacity,
 		    (uint64_t {extent.width} + info.tiling.texel_width - 1u) / info.tiling.texel_width);
 		const auto height = static_cast<uint32_t>(
 		    (uint64_t {extent.height} + info.tiling.texel_height - 1u) / info.tiling.texel_height);
-		const auto depth = extent.depth;
-		const bool tail  = level >= info.first_tail_level;
+		const auto full_depth = extent.depth;
+		const auto depth      = run != nullptr ? run->count : extent.depth;
+		const bool tail       = level >= info.first_tail_level;
 		EXIT_NOT_IMPLEMENTED(width == 0 || height == 0 || depth == 0 || mip.linear_pitch < width ||
 		                     mip.linear_size == 0 || mip.size == 0 ||
 		                     (!tail && (mip.pitch < width || mip.height < height)) ||
-		                     (!info.IsVolume() && mip.size % depth != 0));
+		                     (!info.IsVolume() && mip.size % full_depth != 0));
 
 		uint64_t pitch_bytes = 0;
 		EXIT_NOT_IMPLEMENTED(
@@ -140,6 +146,7 @@ TileManager::Tiling TileManager::Prepare(bool tile, uint64_t tiled_capacity,
 		uint64_t linear_used = 0;
 		uint64_t bytes         = 0;
 		uint64_t linear_span   = 0;
+		const uint64_t linear_offset = run != nullptr ? run_layout.offsets[level] : mip.linear_offset;
 		EXIT_NOT_IMPLEMENTED(!checked_multiply(pitch_bytes, height, minimum_slice) ||
 		                     (depth > 1 && slice_bytes < minimum_slice) ||
 		                     !checked_multiply(height - 1u, pitch_bytes, linear_used) ||
@@ -148,7 +155,7 @@ TileManager::Tiling TileManager::Prepare(bool tile, uint64_t tiled_capacity,
 		                     linear_used > mip.linear_size || slice_bytes > UINT32_MAX ||
 		                     !checked_multiply(depth - 1u, slice_bytes, linear_span) ||
 		                     !checked_add(linear_span, mip.linear_size, linear_span) ||
-		                     !valid_range(mip.linear_offset, linear_span, linear_capacity));
+		                     !valid_range(linear_offset, linear_span, linear_capacity));
 
 		const uint64_t columns =
 		    (uint64_t {mip.pitch} + block.block_width - 1u) / block.block_width;
@@ -158,7 +165,7 @@ TileManager::Tiling TileManager::Prepare(bool tile, uint64_t tiled_capacity,
 			    width > block.block_width - mip.tail_x || mip.tail_y >= block.block_height ||
 			    height > block.block_height - mip.tail_y);
 		}
-		const uint64_t tiled_plane = info.IsVolume() ? mip.size : mip.size / depth;
+		const uint64_t tiled_plane = info.IsVolume() ? mip.size : mip.size / full_depth;
 		const uint64_t tiled_slice = info.tiled_slice_stride;
 		const uint64_t slices     = (uint64_t {depth} + block.block_depth - 1u) / block.block_depth;
 		uint64_t       tiled_span = 0;
@@ -170,12 +177,12 @@ TileManager::Tiling TileManager::Prepare(bool tile, uint64_t tiled_capacity,
 
 		const uint32_t alignment = std::min(block.bytes_per_element, 4u);
 		EXIT_NOT_IMPLEMENTED(
-		    ((mip.linear_offset | mip.offset | pitch_bytes | slice_bytes | tiled_slice) &
+		    ((linear_offset | mip.offset | pitch_bytes | slice_bytes | tiled_slice) &
 		     (alignment - 1u)) != 0);
 		uint64_t src = 0, dst = 0, texels = 0;
 		EXIT_NOT_IMPLEMENTED(
-		    !checked_add(source_base, tile ? mip.linear_offset : mip.offset, src) ||
-		    !checked_add(target_base, tile ? mip.offset : mip.linear_offset, dst) ||
+		    !checked_add(source_base, tile ? linear_offset : mip.offset, src) ||
+		    !checked_add(target_base, tile ? mip.offset : linear_offset, dst) ||
 		    src > UINT32_MAX || dst > UINT32_MAX || !checked_multiply(width, height, texels) ||
 		    !checked_multiply(texels, depth, texels) || texels > UINT32_MAX - params.num_texels);
 		params.mips[level] = {static_cast<uint32_t>(src),
@@ -186,7 +193,7 @@ TileManager::Tiling TileManager::Prepare(bool tile, uint64_t tiled_capacity,
 		                      static_cast<uint32_t>(slice_bytes),
 		                      static_cast<uint32_t>(tiled_slice),
 		                      static_cast<uint32_t>(columns),
-		                      mip.surface_z,
+		                      mip.surface_z + (run != nullptr ? run->first : 0u),
 		                      tail ? mip.tail_x : 0u,
 		                      tail ? mip.tail_y : 0u,
 		                      static_cast<uint32_t>(texels)};
@@ -244,7 +251,7 @@ vk::Pipeline TileManager::CreatePipeline(std::span<const uint32_t>     code,
 
 void TileManager::Record(vk::Buffer source, uint64_t source_offset, uint64_t source_capacity,
                          vk::Buffer target, uint64_t target_offset, uint64_t target_capacity,
-                         const Tiling& tiling, bool clear_target) {
+                         const Tiling& tiling) {
 	const auto&    limits = m_graphics.GetPhysicalDeviceProperties().limits;
 	const uint64_t descriptor_alignment =
 	    std::max<uint64_t>(limits.minStorageBufferOffsetAlignment, 4);
@@ -269,9 +276,7 @@ void TileManager::Record(vk::Buffer source, uint64_t source_offset, uint64_t sou
 	barriers[0].offset              = source_offset;
 	barriers[0].size                = source_capacity;
 	barriers[1]                     = barriers[0];
-	barriers[1].dstAccessMask =
-	    clear_target ? vk::AccessFlagBits::eTransferWrite
-	                 : vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
+	barriers[1].dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
 	barriers[1].buffer        = target;
 	barriers[1].offset        = target_offset;
 	barriers[1].size          = target_capacity;
@@ -283,17 +288,7 @@ void TileManager::Record(vk::Buffer source, uint64_t source_offset, uint64_t sou
 	barriers[2].size          = tiling.params_size;
 	command.pipelineBarrier(
 	    vk::PipelineStageFlagBits::eAllCommands | vk::PipelineStageFlagBits::eHost,
-	    vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eTransfer, {}, 0,
-	    nullptr, 3, barriers, 0, nullptr);
-	if (clear_target) {
-		command.fillBuffer(target, target_offset, target_capacity, 0);
-		barriers[1].srcAccessMask = vk::AccessFlagBits::eTransferWrite;
-		barriers[1].dstAccessMask =
-		    vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite;
-		command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-		                        vk::PipelineStageFlagBits::eComputeShader, {}, 0, nullptr, 1,
-		                        &barriers[1], 0, nullptr);
-	}
+	    vk::PipelineStageFlagBits::eComputeShader, {}, 0, nullptr, 3, barriers, 0, nullptr);
 
 	const vk::DescriptorBufferInfo source_info {source, source_descriptor_offset, source_range};
 	const vk::DescriptorBufferInfo target_info {target, target_descriptor_offset, target_range};
@@ -336,8 +331,21 @@ TileManager::Result TileManager::Detile(vk::Buffer tiled, uint64_t tiled_offset,
 	const auto linear_capacity = info.LinearSize();
 	const auto tiling  = Prepare(false, info.data.size, linear_capacity, info, 0, tiled_offset, 0);
 	auto scratch = GetScratchBuffer(linear_capacity, tiled);
-	Record(tiled, tiled_offset, info.data.size, scratch.buffer, 0, scratch.size, tiling, true);
+	Record(tiled, tiled_offset, info.data.size, scratch.buffer, 0, scratch.size, tiling);
 	return {scratch.buffer, 0, linear_capacity};
+}
+
+TileManager::Result TileManager::DetileLayers(vk::Buffer tiled, uint64_t tiled_offset,
+                                              const ImageInfo& info, uint32_t first,
+                                              uint32_t count) {
+	const LayerRun run {first, count};
+	const auto     layout          = info.LayerRunLinearLayout(count);
+	const auto     tiled_capacity  = info.tiled_slice_stride * count;
+	const auto     tiling = Prepare(false, tiled_capacity, layout.size, info, 0, tiled_offset, 0, &run);
+	auto           scratch = GetScratchBuffer(layout.size, tiled);
+	// The layer copies read only the active texels of the run (see Detile()): no zero fill.
+	Record(tiled, tiled_offset, tiled_capacity, scratch.buffer, 0, scratch.size, tiling);
+	return {scratch.buffer, 0, layout.size};
 }
 
 void TileManager::Tile(vk::Buffer linear, uint64_t linear_offset, uint64_t linear_capacity,
@@ -345,8 +353,7 @@ void TileManager::Tile(vk::Buffer linear, uint64_t linear_offset, uint64_t linea
                        const ImageInfo& info, uint32_t levels) {
 	const auto tiling =
 	    Prepare(true, tiled_capacity, linear_capacity, info, levels, linear_offset, tiled_offset);
-	Record(linear, linear_offset, linear_capacity, tiled, tiled_offset, tiled_capacity, tiling,
-	       false);
+	Record(linear, linear_offset, linear_capacity, tiled, tiled_offset, tiled_capacity, tiling);
 }
 
 void TileManager::TileImage(Image& image, std::span<const vk::BufferImageCopy> regions,
@@ -359,7 +366,7 @@ void TileManager::TileImage(Image& image, std::span<const vk::BufferImageCopy> r
 	    Prepare(true, tiled_capacity, linear_capacity, image.info, levels, 0, tiled_offset);
 	auto linear = GetScratchBuffer(linear_capacity, tiled);
 	image.Download(regions, linear.buffer, 0, linear.size);
-	Record(linear.buffer, 0, linear_capacity, tiled, tiled_offset, tiled_capacity, tiling, false);
+	Record(linear.buffer, 0, linear_capacity, tiled, tiled_offset, tiled_capacity, tiling);
 }
 
 TileManager::Result TileManager::GetScratchBuffer(uint64_t size, vk::Buffer input) {
@@ -368,7 +375,7 @@ TileManager::Result TileManager::GetScratchBuffer(uint64_t size, vk::Buffer inpu
 	auto& buffer = m_scratch[m_scratch[0] && m_scratch[0]->Handle() == input ? 1 : 0];
 	if (!buffer || buffer->Size() < size) {
 		if (buffer) {
-			m_scheduler.DeferOperation([old = std::move(buffer)]() mutable { old.reset(); });
+			m_scheduler.DeferHostOperation([old = std::move(buffer)]() mutable { old.reset(); });
 		}
 		buffer = std::make_unique<Buffer>(m_graphics, m_scheduler, MemoryUsage::DeviceLocal, 0,
 		    vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc |
