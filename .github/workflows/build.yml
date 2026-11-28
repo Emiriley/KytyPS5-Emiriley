@@ -101,14 +101,24 @@ jobs:
       # The Emiriley PGO profile (pgo/emiriley-sh.profdata) is read by the LLVM that wrote it: a newer
       # profile than the compiler fails with "unsupported instrumentation profile format version", and
       # the runner's Visual Studio ships an older clang-cl.
+      # LLVM 23 publishes no Windows installer, only the clang+llvm archive. If it cannot be fetched,
+      # the build goes on with the runner's clang-cl and without PGO (see the next step).
       - name: Install LLVM 23.1.1
         shell: pwsh
         run: |
           $version = "23.1.1"
-          $installer = Join-Path $env:RUNNER_TEMP "LLVM-$version-win64.exe"
-          Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/LLVM-$version-win64.exe" -OutFile $installer
-          Start-Process -FilePath $installer -ArgumentList "/S", "/D=C:\LLVM-$version" -Wait
-          "C:\LLVM-$version\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $name = "clang+llvm-$version-x86_64-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.xz"
+          try {
+            Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$name.tar.xz" -OutFile $archive
+            New-Item -ItemType Directory -Force "C:\LLVM-$version" | Out-Null
+            tar -xf $archive -C "C:\LLVM-$version" --strip-components=1
+            if ($LASTEXITCODE -ne 0) { throw "tar failed" }
+            "C:\LLVM-$version\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } catch {
+            Write-Host "::warning::LLVM $version could not be installed ($_): building without PGO"
+          }
+          exit 0
 
       # A profile the compiler cannot read (or that is missing) must not fail the release: it is built
       # without profile-guided optimization, with a warning.
@@ -117,7 +127,7 @@ jobs:
         run: |
           $profile = (Join-Path $env:GITHUB_WORKSPACE "pgo/emiriley-sh.profdata") -replace '\\', '/'
           $ok = $false
-          if (Test-Path $profile) {
+          if ((Test-Path $profile) -and (Test-Path "C:/LLVM-23.1.1/bin/llvm-profdata.exe")) {
             & "C:\LLVM-23.1.1\bin\llvm-profdata.exe" show $profile *> $null
             $ok = ($LASTEXITCODE -eq 0)
           }
