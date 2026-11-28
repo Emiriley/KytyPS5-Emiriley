@@ -36,7 +36,8 @@ updates" in the launcher); your settings, saves and caches are kept.
 
 ## Status
 
-SILENT HILL: The Short Message runs at 40–50 FPS in most places, and many areas reach 60 FPS, with almost no drops below 30 FPS (720p, RTX 3090, Ryzen 7 5700X).
+SILENT HILL: The Short Message runs at 40–50 FPS in most places, and many areas reach 60 FPS, with almost no drops below 30 FPS (1280x720, RTX 3090, Ryzen 7 5700X). It also runs very well at
+3840x2160 (4K) on the same RTX 3090.
 
 ## Emiriley options
 
