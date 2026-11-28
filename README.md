@@ -13,6 +13,15 @@ reports. For everything about the emulator itself (features, system requirements
 > Konami. The project does not distribute games or copyrighted system software. Use only game
 > files that you have obtained legally.
 
+<p align="center">
+  <img src="docs/images/silent-hill-1-face.webp" alt="SILENT HILL: The Short Message on Emiriley, 60 FPS" width="100%">
+</p>
+<p align="center">
+  <img src="docs/images/silent-hill-2-room.webp" alt="Apartment with the performance panel" width="32%">
+  <img src="docs/images/silent-hill-3-anita.webp" alt="Cutscene at 58 FPS" width="32%">
+  <img src="docs/images/silent-hill-4-notes.webp" alt="Sticky notes corridor at 60 FPS" width="32%">
+</p>
+
 ## Install
 
 1. Download `Emiriley-<version>-Windows-x64.zip` from the Releases page and extract it to a folder
@@ -27,9 +36,8 @@ updates" in the launcher); your settings, saves and caches are kept.
 
 ## Status
 
-SILENT HILL: The Short Message is playable from start to end. In the busiest apartment view (720p,
-RTX 3090, Ryzen 7 5700X) the first Emiriley build ran at 51 FPS with 1% lows of 30 FPS and frames up
-to 33 ms; the current build runs at 58–60 FPS with 1% lows of 57 FPS and frames up to 17.5 ms.
+SILENT HILL: The Short Message is playable from start to end. It runs at 40–50 FPS in most places,
+and many areas reach 60 FPS, with almost no drops below 30 FPS (720p, RTX 3090, Ryzen 7 5700X).
 
 ## Emiriley options
 
