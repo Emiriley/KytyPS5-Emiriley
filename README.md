@@ -79,6 +79,8 @@ The same as KytyPS5 (CMake, clang-cl, Qt 6 for the launcher). Emiriley builds us
 
 ## License and credits
 
+Emiriley is made by [Emiriley](https://github.com/Emiriley) with Claude (Anthropic).
+
 Emiriley is free software under the GNU General Public License v2 (see [LICENSE](LICENSE)), like
 KytyPS5. It is built on the work of the KytyPS5 developers and contributors; third-party components
 keep their own licenses (see `3rdparty` and the `licenses` folder of a build).
